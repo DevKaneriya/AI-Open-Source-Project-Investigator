@@ -16,6 +16,7 @@ import os
 import runpy
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -26,6 +27,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 API_HOST, API_PORT = "127.0.0.1", 8000
 API_URL = f"http://{API_HOST}:{API_PORT}"
 STARTUP_TIMEOUT_SECONDS = 300
+API_LOG_PATH = Path(tempfile.gettempdir()) / "investigator-api.log"
 
 HOSTED_DEFAULTS = {
     "VECTOR_BACKEND": "pgvector",  # the container disk is not persistent
@@ -65,15 +67,19 @@ def _start_backend() -> subprocess.Popen:
     if migrate.returncode != 0:
         raise RuntimeError(f"Database migration failed:\n{migrate.stderr[-3000:]}")
 
+    log_file = open(API_LOG_PATH, "w", encoding="utf-8", errors="replace")
     process = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "backend.app.main:app",
          "--host", API_HOST, "--port", str(API_PORT), "--workers", "1"],
-        cwd=ROOT_DIR,
+        cwd=ROOT_DIR, stdout=log_file, stderr=subprocess.STDOUT,
     )
     deadline = time.time() + STARTUP_TIMEOUT_SECONDS
     while time.time() < deadline:
         if process.poll() is not None:
-            raise RuntimeError("The API process exited during startup. Check the app logs.")
+            log_file.flush()
+            output = API_LOG_PATH.read_text(encoding="utf-8", errors="replace")[-3000:]
+            print(output, file=sys.stderr)  # keep it in the Community Cloud logs too
+            raise RuntimeError(f"The API process exited during startup:\n{output}")
         if _api_healthy():
             return process
         time.sleep(2)
