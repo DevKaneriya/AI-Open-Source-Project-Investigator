@@ -4,10 +4,26 @@ import re
 
 
 
-from tree_sitter_language_pack import get_parser
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def get_parser(language: str):
+    """Return a tree-sitter parser for ``language``.
+
+    tree-sitter-language-pack 2.x removed ``get_parser`` (deploy/constraints.txt
+    pins 1.x). Importing it lazily keeps an incompatible upgrade from crashing
+    the whole API at import time; ``analyze`` then logs and skips the file.
+    """
+    try:
+        from tree_sitter_language_pack import get_parser as _get_parser
+    except ImportError:
+        from tree_sitter import Parser
+        from tree_sitter_language_pack import get_language
+
+        return Parser(get_language(language))
+    return _get_parser(language)
 
 
 
