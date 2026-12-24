@@ -325,7 +325,6 @@
   height: 2.6rem;
   flex: 0 0 auto;
 }
-.oi-brand__mark svg { display: block; width: 100%; height: 100%; }
 .oi-brand__title,
 .oi-brand__sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .oi-brand__title { font-weight: 700; color: var(--oi-text-strong); font-size: 0.95rem; line-height: 1.25; }
