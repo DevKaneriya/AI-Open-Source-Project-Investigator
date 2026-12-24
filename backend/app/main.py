@@ -1,4 +1,5 @@
 import logging
+import os
 import uuid
 
 from fastapi import FastAPI, Request
@@ -146,6 +147,7 @@ class RepositoryRequest(BaseModel):
 async def health_check():
     return {
         "status": "healthy",
+        "instance": os.environ.get("INVESTIGATOR_INSTANCE"),
         "service": "AI Open-Source Project Investigator",
         "timestamp": datetime.now(timezone.utc).isoformat(),
             }

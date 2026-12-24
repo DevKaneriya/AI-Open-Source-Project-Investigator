@@ -12,7 +12,11 @@ Configuration comes from the app's Secrets in the Community Cloud dashboard
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import socket
+import uuid
 import runpy
 import subprocess
 import sys
@@ -24,15 +28,13 @@ from pathlib import Path
 import streamlit as st
 
 ROOT_DIR = Path(__file__).resolve().parent
-API_HOST, API_PORT = "127.0.0.1", 8000
-API_URL = f"http://{API_HOST}:{API_PORT}"
+API_HOST = "127.0.0.1"
 STARTUP_TIMEOUT_SECONDS = 300
 API_LOG_PATH = Path(tempfile.gettempdir()) / "investigator-api.log"
 
 HOSTED_DEFAULTS = {
     "VECTOR_BACKEND": "pgvector",  # the container disk is not persistent
     "DEMO_MODE": "true",
-    "API_BASE_URL": API_URL,
 }
 REQUIRED = ("DATABASE_URL", "GROQ_API_KEY", "ADMIN_PASSWORD")
 
@@ -50,16 +52,46 @@ def _load_secrets_into_env() -> None:
         os.environ.setdefault(key, value)
 
 
-def _api_healthy() -> bool:
+def _backend_version() -> str:
+    # Cloud can refresh the checkout without restarting its Python process.
+    digest = hashlib.sha256()
+    for path in sorted((ROOT_DIR / "backend").rglob("*.py")):
+        digest.update(path.relative_to(ROOT_DIR).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _api_healthy(process: subprocess.Popen, url: str, instance: str) -> bool:
+    if process.poll() is not None:
+        return False
     try:
-        with urllib.request.urlopen(f"{API_URL}/health", timeout=3) as response:
-            return response.status == 200
-    except Exception:
+        with urllib.request.urlopen(f"{url}/health", timeout=3) as response:
+            return json.load(response).get("instance") == instance
+    except (OSError, ValueError):
         return False
 
 
-@st.cache_resource(show_spinner=False)
-def _start_backend() -> subprocess.Popen:
+def _release_backend(resource: tuple[subprocess.Popen, str]) -> None:
+    process, _ = resource
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+@st.cache_resource(
+    show_spinner="Starting the investigation API...", max_entries=1, on_release=_release_backend,
+    validate=lambda resource: resource[0].poll() is None,
+)
+def _start_backend(version: str) -> tuple[subprocess.Popen, str]:
+    # A replacement can start while the previous worker finishes its requests.
+    with socket.socket() as listener:
+        listener.bind((API_HOST, 0))
+        port = listener.getsockname()[1]
+    url = f"http://{API_HOST}:{port}"
     migrate = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=ROOT_DIR, capture_output=True, text=True,
@@ -68,10 +100,12 @@ def _start_backend() -> subprocess.Popen:
         raise RuntimeError(f"Database migration failed:\n{migrate.stderr[-3000:]}")
 
     log_file = open(API_LOG_PATH, "w", encoding="utf-8", errors="replace")
+    instance = uuid.uuid4().hex
     process = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "backend.app.main:app",
-         "--host", API_HOST, "--port", str(API_PORT), "--workers", "1"],
+         "--host", API_HOST, "--port", str(port), "--workers", "1"],
         cwd=ROOT_DIR, stdout=log_file, stderr=subprocess.STDOUT,
+        env={**os.environ, "INVESTIGATOR_INSTANCE": instance},
     )
     deadline = time.time() + STARTUP_TIMEOUT_SECONDS
     while time.time() < deadline:
@@ -80,25 +114,16 @@ def _start_backend() -> subprocess.Popen:
             output = API_LOG_PATH.read_text(encoding="utf-8", errors="replace")[-3000:]
             print(output, file=sys.stderr)  # keep it in the Community Cloud logs too
             raise RuntimeError(f"The API process exited during startup:\n{output}")
-        if _api_healthy():
-            return process
+        if _api_healthy(process, url, instance):
+            return process, url
         time.sleep(2)
-    process.terminate()
+    _release_backend((process, url))
     raise RuntimeError("The API did not become healthy within 5 minutes.")
 
 
 def ensure_backend() -> None:
-    if _api_healthy():
-        return
-    from frontend.utils.skeleton import page_skeleton
-
-    # The first start loads the embedding model, which takes a minute or two:
-    # show the real page's shape instead of a bare spinner.
-    with page_skeleton("investigate", "Starting the backend. The first start takes a minute or two…"):
-        process = _start_backend()
-        if process.poll() is not None:  # the API crashed since it was started: start it again
-            _start_backend.clear()
-            _start_backend()
+    _, url = _start_backend(_backend_version())
+    os.environ["API_BASE_URL"] = url
 
 
 def _fail(title: str, error: BaseException | str, hint: str) -> None:
@@ -123,7 +148,6 @@ if missing:
 try:
     ensure_backend()
 except RuntimeError as error:
-    _start_backend.clear()
     _fail(
         "The backend couldn't start",
         error,
