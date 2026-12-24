@@ -1022,6 +1022,7 @@ class CitationValidationService:
         text = normalize_citation_markers(answer.answer or "")
         limitations = list(answer.limitations)
         confidence = answer.confidence
+        unresolved = list(validation_result.unsupported_claims)
 
         # Deterministic removal is preferred: it keeps every verified statement
         # and costs no LLM call. A rewrite is only worth it when citations are
@@ -1047,6 +1048,16 @@ class CitationValidationService:
                         text = proposed
                         limitations.extend(l for l in llm_limitations if l not in limitations)
                         confidence = llm_confidence
+                        # A citation-only fix leaves the same facts, now grounded.
+                        # Keep the original diagnostics for any substantive rewrite.
+                        def prose(value: str) -> str:
+                            return _normalize_ws(re.sub(r"\s*\[E\d+\]", "", value))
+
+                        if (not limitations and not validation_result.invalid_citations
+                                and not validation_result.hallucinated_ids
+                                and len(good) == len(evaluated)
+                                and prose(proposed) == prose(normalize_citation_markers(answer.answer))):
+                            unresolved.clear()
             except Exception as exc:
                 logger.warning("LLM citation repair failed, using deterministic repair: %s", exc)
 
@@ -1076,7 +1087,7 @@ class CitationValidationService:
         text = re.sub(r"[ \t]{2,}", " ", text)
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
 
-        for reason in list(validation_result.unsupported_claims) + removed_reasons:
+        for reason in unresolved + removed_reasons:
             entry = f"Unverified claim corrected: {reason}"
             if entry not in limitations:
                 limitations.append(entry)
@@ -1094,7 +1105,7 @@ class CitationValidationService:
             confidence = "insufficient"
             if not _EID_RE.search(text) and not removed_reasons and evaluated:
                 text = "The explanation could not be verified against the retrieved sources."
-        elif confidence == "high" and (removed_reasons or stripped_ids or validation_result.unsupported_claims):
+        elif confidence == "high" and (removed_reasons or stripped_ids or unresolved):
             confidence = "partial"
 
         return InvestigationAnswer(

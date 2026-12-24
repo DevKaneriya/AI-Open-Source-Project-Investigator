@@ -321,18 +321,11 @@
 }
 .oi-brand > div:last-child { min-width: 0; }
 .oi-brand__mark {
-  width: 2.2rem;
-  height: 2.2rem;
+  width: 2.6rem;
+  height: 2.6rem;
   flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  border-radius: 0.65rem;
-  background: linear-gradient(135deg, #4f8cff, #3fb970);
-  color: #fff;
-  font-weight: 800;
-  font-size: 0.95rem;
-  letter-spacing: -0.02em;
 }
+.oi-brand__mark svg { display: block; width: 100%; height: 100%; }
 .oi-brand__title,
 .oi-brand__sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .oi-brand__title { font-weight: 700; color: var(--oi-text-strong); font-size: 0.95rem; line-height: 1.25; }

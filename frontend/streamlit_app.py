@@ -41,7 +41,7 @@ STYLES_PATH = Path(__file__).resolve().parent / "assets" / "styles.css"
 
 st.set_page_config(
     page_title="OpenSource Investigator",
-    page_icon="🔍",
+    page_icon=str(ROOT_DIR / "frontend" / "assets" / "investigator.svg"),
     layout="wide",
     initial_sidebar_state="auto",
 )

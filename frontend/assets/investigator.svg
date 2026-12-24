@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <title>OpenSource Investigator</title>
+  <defs>
+    <linearGradient id="lens" x1="9" y1="6" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#71ffdb"/>
+      <stop offset=".52" stop-color="#4ecaff"/>
+      <stop offset="1" stop-color="#647aff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#102344"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M41 41 53 53" stroke="url(#lens)" stroke-width="9"/>
+    <circle cx="27.5" cy="27.5" r="19" stroke="url(#lens)" stroke-width="5.5"/>
+    <path d="m23.5 21-7 6.5 7 6.5m8-13 7 6.5-7 6.5" stroke="#f4fbff" stroke-width="4.5"/>
+  </g>
+</svg>

@@ -416,6 +416,15 @@ class RepositoryInventoryService:
                 bucket.append(InventorySite(rel, number, label, lines[number - 1].strip(), kind))
 
         name = rel.rsplit("/", 1)[-1].lower()
+        # Standalone PHP request scripts need no framework bootstrap or router.
+        # Record a source path, not a guessed public URL or allowed HTTP method.
+        if name.endswith(".php"):
+            request_line = next((n for n, line in enumerate(lines, 1)
+                                 if re.search(r"\$_(?:POST|GET|FILES)\s*\[", _STRING_RE.sub('""', line))
+                                 and not line.lstrip().startswith(("//", "#", "*", "/*"))), None)
+            if request_line and re.search(r"(?m)^\s*(?:echo\s+json_encode\s*\(|http_response_code\s*\()", text):
+                site("backend_entry", request_line, name, "PHP request script")
+                site("endpoints", request_line, f"PHP script {rel}", "php-script")
         if name in ("manage.py", "wsgi.py", "asgi.py"):
             site("backend_entry", 1, name)
 
