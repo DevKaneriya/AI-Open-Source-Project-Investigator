@@ -1,6 +1,7 @@
 # All dependencies for the project: backend API, Streamlit UI and tests.
-# Exact tested versions live in deploy/constraints.txt; install reproducibly with
-#   pip install -r requirements.txt -c deploy/constraints.txt
+# Streamlit Cloud installs this file and resolves its pins from deploy/constraints.txt.
+# For local installs, use:
+#   python -m pip install -r requirements.txt
 # The line below applies those pins automatically (Streamlit Community Cloud
 # installs only this file), so a new upstream release cannot break production.
 -c deploy/constraints.txt
