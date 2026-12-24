@@ -51,6 +51,7 @@ class EvidenceCollectorService:
         retrieval_results: dict,
         max_evidence: int = DEFAULT_MAX_EVIDENCE,
         question_type: QuestionType | None = None,
+        require_source: bool = False,
     ) -> dict:
         try:
             results = retrieval_results.get("results", {})
@@ -168,6 +169,13 @@ class EvidenceCollectorService:
                         max(0.0, candidate["evidence_score"] - penalty),
                         6,
                     )
+
+            if require_source:
+                # Metadata helps score a joined source window but cannot by
+                # itself support a citation or occupy an answer slot.
+                merged = [item for item in merged if item.get("file")
+                          and (item.get("content") or "").strip()
+                          and 0 < (item.get("start_line") or 0) <= (item.get("end_line") or 0)]
 
             ranked = sorted(
                 merged,

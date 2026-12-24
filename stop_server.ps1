@@ -1,39 +1,20 @@
-# Stop Backend Server Script
-# Kills all processes using port 8000 and removes Qdrant lock
+[CmdletBinding(SupportsShouldProcess)]
+param([ValidateRange(1, 65535)][int]$Port = 8000)
 
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "Stopping Backend Server" -ForegroundColor Cyan
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host ""
-
-# Step 1: Kill processes on port 8000
-Write-Host "[1/2] Stopping processes on port 8000..." -ForegroundColor Yellow
-$port = 8000
-$processes = Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue | 
-             Select-Object -ExpandProperty OwningProcess -Unique
-
-if ($processes) {
-    foreach ($pid in $processes) {
-        Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
-        Write-Host "      Stopped process: $pid" -ForegroundColor Yellow
+$ErrorActionPreference = 'Stop'
+$listeners = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
+if (-not $listeners) {
+    Write-Host "No listener on port $Port."
+    return
+}
+foreach ($serverId in ($listeners.OwningProcess | Sort-Object -Unique)) {
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $serverId"
+    if ($process.CommandLine -notmatch 'uvicorn\s+backend\.app\.main:app(\s|$)' -or
+        $process.CommandLine -notmatch "--port\s+$Port(\s|$)") {
+        Write-Warning "Process $serverId is not a recognized Investigator server. Leaving it running."
+        continue
     }
-    Start-Sleep -Seconds 2
-    Write-Host "      ✓ All processes stopped" -ForegroundColor Green
-} else {
-    Write-Host "      ✓ No processes found on port 8000" -ForegroundColor Green
+    if ($PSCmdlet.ShouldProcess("Investigator process $serverId", 'Stop server')) {
+        Stop-Process -Id $serverId
+    }
 }
-
-# Step 2: Remove Qdrant lock file
-Write-Host "[2/2] Removing Qdrant lock file..." -ForegroundColor Yellow
-$lockFile = "data\qdrant\.lock"
-if (Test-Path $lockFile) {
-    Remove-Item $lockFile -Force
-    Write-Host "      ✓ Lock file removed" -ForegroundColor Green
-} else {
-    Write-Host "      ✓ No lock file found" -ForegroundColor Green
-}
-
-Write-Host ""
-Write-Host "========================================" -ForegroundColor Green
-Write-Host "Server stopped successfully" -ForegroundColor Green
-Write-Host "========================================" -ForegroundColor Green

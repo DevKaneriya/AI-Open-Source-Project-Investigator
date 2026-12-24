@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     # "qdrant" (local file store, default) or "pgvector" (vectors live in
     # PostgreSQL; used for hosting where the local disk is not persistent)
     vector_backend: str = "qdrant"
+    qdrant_path: str | None = None
     
     groq_api_key: str | None = None
     query_analyzer_model: str = "openai/gpt-oss-120b"

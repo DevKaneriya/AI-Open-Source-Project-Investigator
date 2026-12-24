@@ -228,15 +228,28 @@ For a medium-sized repository (~150 files):
 - Steps 1–3: ~30 seconds
 - Step 4: ~60 seconds
 
-To re-index after a code change to the investigator itself:
+### Refreshing existing indexes
+
+Rebuild each existing repository once to pick up Python call relationships, module-level
+code, long-function windows, and embeddings labeled with file paths and qualified names.
+No schema migration is needed. Use the actual repository ID. If using local Qdrant,
+stop the API before running the CLI so only one process owns the vector store.
+The CLI uses the configured vector backend.
 
 ```powershell
 python backend/scripts/reindex.py --repo-id 1
-# Skip the slow embedding step if only symbol data changed:
+# For a lexical-only rebuild; run vector indexing before relying on semantic search:
 python backend/scripts/reindex.py --repo-id 1 --skip-vectors
 ```
 
 ---
+
+### Interpreting incomplete answers
+
+- Both single and bulk investigations evaluate evidence, run up to two targeted follow-ups, and validate citations.
+- For an exact question such as ?Where is `loadCart` defined??, a parser-confirmed declaration can answer without model or vector requests.
+- A partial answer states what was verified. When no explanation can be supported, the UI can still show matching source excerpts. These are leads, not citations for a claim.
+- In diagnostics, check `evidence_count`, `evidence_evaluation.missing_stages`, and `citation_validation.validation_status`. A nonempty `metadata.generation_error` indicates a model failure, not a lack of matching code.
 
 ## API Reference
 
@@ -287,7 +300,8 @@ The bulk response includes per-query `stage_times` (retrieval, answer generation
 | `GET` | `/repositories/{id}/relationships/calls` | Call graph for a symbol |
 | `GET` | `/repositories/{id}/source` | Source extraction by file and line range |
 | `GET` | `/query-analyze` | Test query classification |
-| `GET` | `/health` | Health check |
+| `GET` | `/health` | API process liveness |
+| `GET` | `/ready` | Check repository table and vector storage; returns 503 if unavailable |
 
 ### Errors
 

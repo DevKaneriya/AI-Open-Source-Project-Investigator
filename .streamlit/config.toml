@@ -20,7 +20,7 @@ secondaryBackgroundColor = "#161e2c"
 
 [server]
 headless = true
-enableCORS = false
+enableCORS = true
 enableXsrfProtection = true
 
 [client]

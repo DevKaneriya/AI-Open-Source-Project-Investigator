@@ -435,6 +435,7 @@ class RetrievalService:
             evidence_data = (
                 self.evidence_collector_service.collect(
                     retrieval_results=retrieval_result,
+                    require_source=True,
                     question_type=query_analysis.question_type,  # Pass question type for architectural bonuses
                 )
             )
@@ -623,56 +624,7 @@ class RetrievalService:
         queries: list[str],
     ) -> list[dict]:
 
-        try:
-            service = RepositorySearchService()
-
-            results = []
-
-            seen = set()
-
-            for query in queries:
-
-                try:
-                    matches = service.search_text(
-                        repository_path=repository_path,
-                        query=query,
-                    )
-
-                    for result in matches:
-
-                        key = (
-                            result.get("file"),
-                            result.get("line"),
-                            result.get("text"),
-                        )
-
-                        if key in seen:
-                            continue
-
-                        seen.add(key)
-
-                        # Preserve which analyzer-generated query
-                        # produced this result.
-                        results.append(
-                            {
-                                **result,
-                                "search_query": query,
-                            }
-                        )
-                
-                except Exception as e:
-                    # Log error but continue with other queries
-                    import logging
-                    logging.warning(f"Error searching text for query '{query}': {e}")
-                    continue
-
-            return results
-
-        except Exception as e:
-            # Log critical error and return empty results
-            import logging
-            logging.error(f"Critical error in _search_text: {e}", exc_info=True)
-            return []
+        return RepositorySearchService().search_many(repository_path, queries)
 
     # =============================================================
     # PARALLEL IMPORT SEARCH
@@ -815,6 +767,11 @@ class RetrievalService:
                     start_line=start_line,
                     end_line=end_line,
                 )
+                # Padding short definitions changes their location, so the
+                # collector cannot join the metadata back by exact range.
+                if result.get("name"):
+                    for field in ("name", "qualified_name", "symbol_type", "language"):
+                        source[field] = result.get(field)
                 contexts.append(source)
 
             except (FileNotFoundError, ValueError, OSError):
@@ -828,9 +785,6 @@ class RetrievalService:
     # =============================================================
     # CODE RELATIONSHIPS
     #
-    # KEPT FOR FUTURE USE.
-    #
-    # Do not call this until Tree-sitter extraction has been fixed.
     # =============================================================
 
     def _build_relationships(
@@ -957,26 +911,12 @@ class RetrievalService:
                 ):
                     continue
 
-                # Look up the symbol definition so we get file + line numbers
-                try:
-                    # Reuse the existing code search service via a local session
-                    db2 = SessionLocal()
-                    try:
-                        svc = CodeSearchService()
-                        matches = svc.search(
-                            db=db2,
-                            repository_id=repository_id,
-                            query=called_name,
-                        )
-                    finally:
-                        db2.close()
-                except Exception as exc:
-                    log.debug(
-                        "flow retrieval: symbol search for '%s' failed: %s",
-                        called_name,
-                        exc,
-                    )
+                # Relationships already contain scoped, ranked definitions.
+                # A second fuzzy search per call loses self.method matches.
+                caller = call.get("caller", {})
+                if caller.get("file") != hit.get("file") or caller.get("start_line") != hit.get("start_line"):
                     continue
+                matches = call.get("possible_targets", [])
 
                 for match in matches[:2]:  # at most 2 definitions per called name
                     file_path = match.get("file")
@@ -1003,6 +943,8 @@ class RetrievalService:
                             start_line=start_line,
                             end_line=end_line if end_line else start_line + 30,
                         )
+                        src["symbol"] = match.get("name")
+                        src["symbol_type"] = match.get("type")
                         extra.append(src)
                     except (FileNotFoundError, ValueError, OSError) as exc:
                         log.debug(

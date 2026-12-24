@@ -11,3 +11,4 @@ data
 frontend/.investigation_history.json
 frontend/.investigation_history.tmp
 backend/tests
+.streamlit/secrets.toml

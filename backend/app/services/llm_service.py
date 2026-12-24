@@ -29,6 +29,7 @@ class LLMService:
             self.client = Groq(
                 api_key=settings.groq_api_key,
                 max_retries=0,
+                timeout=45.0,
             )
         except Exception as e:
             raise RuntimeError(
@@ -77,8 +78,8 @@ class LLMService:
             },
         ]
         
-        # Add JSON format instructions for prompt-only mode
-        if self.output_mode == 'prompt_only':
+        # JSON object mode enforces syntax, not the output fields or enums.
+        if self.output_mode in ('prompt_only', 'json_object'):
             # Inject JSON schema into system prompt
             schema_desc = self._format_schema_for_prompt(response_schema)
             messages[0]["content"] += f"\n\nYou MUST return ONLY valid JSON matching this exact schema:\n{schema_desc}\n\nReturn ONLY the JSON object. No other text."
@@ -248,7 +249,11 @@ class LLMService:
         fields = []
         for field_name, field_spec in properties.items():
             field_type = field_spec.get('type', 'string')
-            if field_type == 'array':
+            if 'enum' in field_spec:
+                fields.append(f'"{field_name}": one of {json_module.dumps(field_spec["enum"])}')
+            elif field_type == 'object':
+                fields.append(f'"{field_name}": {self._format_schema_for_prompt(field_spec)}')
+            elif field_type == 'array':
                 item_type = field_spec.get('items', {}).get('type', 'string')
                 fields.append(f'"{field_name}": [{item_type}]')
             else:
@@ -261,6 +266,8 @@ class LLMService:
         if schema.get('type') != 'object':
             return
         
+        if not isinstance(response, dict):
+            raise ValueError('Expected a JSON object')
         required_fields = schema.get('required', [])
         missing_fields = [f for f in required_fields if f not in response]
         

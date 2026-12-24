@@ -10,7 +10,7 @@ from backend.app.models.repository_file import RepositoryFile
 from backend.app.services.code_analyzer import CodeAnalyzer
 from backend.app.services.language_service import LanguageService
 from backend.app.services.tree_sitter_analyzer import TreeSitterAnalyzer
-from backend.app.services.file_filter_service import should_include_file
+from backend.app.services.file_filter_service import iter_source_files
 
 import logging
 
@@ -23,7 +23,9 @@ class CodeIndexer:
         self.tree_sitter_analyzer = TreeSitterAnalyzer()
 
     def index_repository(self, db: Session, repository_id: int, repository_path: str) -> dict:
-        root = Path(repository_path)
+        root = Path(repository_path).resolve()
+        if not root.is_dir():
+            raise ValueError("Repository checkout is unavailable.")
         self._clear_existing_index(db, repository_id)
 
         indexed_files = 0
@@ -32,13 +34,7 @@ class CodeIndexer:
         indexed_calls = 0
         unsupported_files = 0
 
-        for file_path in root.rglob("*"):
-            if not file_path.is_file():
-                continue
-            
-            if not should_include_file(root, file_path):
-                continue
-
+        for file_path in iter_source_files(root):
             language = self.language_service.detect(str(file_path))
             if not language:
                 continue
@@ -131,62 +127,29 @@ class CodeIndexer:
 
     @staticmethod
     def _store_symbols(db: Session, file_id: int, analysis: dict) -> tuple[int, int]:
-        symbol_count = 0
-        call_count = 0
+        # Allocate all IDs in one flush per file, not one round trip per symbol.
+        pending = []
 
-        # The analyzer keeps the existing "functions" collection for backward
-        # compatibility, but each entry may now carry its real symbol type.
-        # Example: a TypeScript type alias is stored as "type", not "function".
-        for function in analysis.get("functions", []):
+        def add_symbol(item, kind, owner=None):
+            name = item["name"]
             symbol = CodeSymbol(
-                file_id=file_id,
-                name=function["name"],
-                symbol_type=function.get("symbol_type", "function"),
-                qualified_name=function["name"],
-                start_line=function["line"],
-                end_line=function["end_line"],
+                file_id=file_id, name=name, symbol_type=item.get("symbol_type", kind),
+                qualified_name=f"{owner}.{name}" if owner else name,
+                start_line=item["line"], end_line=item["end_line"],
             )
             db.add(symbol)
-            db.flush()
+            pending.append((symbol, item.get("calls", [])))
 
-            call_count += CodeIndexer._store_calls(
-                db, symbol.id, function.get("calls", [])
-            )
-            symbol_count += 1
+        for function in analysis.get("functions", []):
+            add_symbol(function, "function")
+        for cls in analysis.get("classes", []):
+            add_symbol(cls, "class")
+            for method in cls.get("methods", []):
+                add_symbol(method, "method", cls["name"])
 
-        # Likewise, "classes" remains the compatibility collection, while
-        # class/interface/enum entries preserve their actual symbol type.
-        for class_data in analysis.get("classes", []):
-            class_symbol = CodeSymbol(
-                file_id=file_id,
-                name=class_data["name"],
-                symbol_type=class_data.get("symbol_type", "class"),
-                qualified_name=class_data["name"],
-                start_line=class_data["line"],
-                end_line=class_data["end_line"],
-            )
-            db.add(class_symbol)
-            db.flush()
-            symbol_count += 1
-
-            for method in class_data.get("methods", []):
-                method_symbol = CodeSymbol(
-                    file_id=file_id,
-                    name=method["name"],
-                    symbol_type=method.get("symbol_type", "method"),
-                    qualified_name=f"{class_data['name']}.{method['name']}",
-                    start_line=method["line"],
-                    end_line=method["end_line"],
-                )
-                db.add(method_symbol)
-                db.flush()
-
-                call_count += CodeIndexer._store_calls(
-                    db, method_symbol.id, method.get("calls", [])
-                )
-                symbol_count += 1
-
-        return symbol_count, call_count
+        db.flush()
+        count = sum(CodeIndexer._store_calls(db, symbol.id, calls) for symbol, calls in pending)
+        return len(pending), count
 
     @staticmethod
     def _store_calls(db: Session, symbol_id: int, calls: list[str]) -> int:
@@ -198,29 +161,9 @@ class CodeIndexer:
 
     @staticmethod
     def _clear_existing_index(db: Session, repository_id: int) -> None:
-        existing_files = db.scalars(
-            select(RepositoryFile).where(
-                RepositoryFile.repository_id == repository_id
-            )
-        ).all()
-
-        for repository_file in existing_files:
-            existing_symbols = db.scalars(
-                select(CodeSymbol).where(CodeSymbol.file_id == repository_file.id)
-            ).all()
-
-            for symbol in existing_symbols:
-                db.execute(delete(CodeCall).where(CodeCall.symbol_id == symbol.id))
-
-            db.execute(
-                delete(CodeImport).where(CodeImport.file_id == repository_file.id)
-            )
-            db.execute(
-                delete(CodeSymbol).where(CodeSymbol.file_id == repository_file.id)
-            )
-
-        db.execute(
-            delete(RepositoryFile).where(
-                RepositoryFile.repository_id == repository_id
-            )
-        )
+        files = select(RepositoryFile.id).where(RepositoryFile.repository_id == repository_id)
+        symbols = select(CodeSymbol.id).where(CodeSymbol.file_id.in_(files))
+        db.execute(delete(CodeCall).where(CodeCall.symbol_id.in_(symbols)))
+        db.execute(delete(CodeImport).where(CodeImport.file_id.in_(files)))
+        db.execute(delete(CodeSymbol).where(CodeSymbol.file_id.in_(files)))
+        db.execute(delete(RepositoryFile).where(RepositoryFile.repository_id == repository_id))

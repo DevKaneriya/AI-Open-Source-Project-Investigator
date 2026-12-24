@@ -1,14 +1,10 @@
+import os
 import re
 from pathlib import Path
 
 # Pattern for build artifact filenames (e.g., main-HIOYHFQA.js, chunk.3a4f5b.js)
 BUILD_ARTIFACT_PATTERN = re.compile(
-    r'[\w-]+[-\.][A-Z0-9]{6,}\.js$|'  # main-HIOYHFQA.js or chunk-ABC123.js
-    r'[\w-]+\.[a-f0-9]{8,}\.js$|'     # chunk.3a4f5b6c.js
-    r'polyfills.*\.js$|'               # polyfills-*.js
-    r'runtime.*\.js$|'                 # runtime-*.js
-    r'vendor.*\.js$',                  # vendor-*.js
-    re.IGNORECASE
+    r"(?:[\w.-]+[.-](?:[A-Z0-9]{6,}|[a-f0-9]{8,})|(?:polyfills|runtime|vendor))\.js$"
 )
 
 EXCLUDED_DIRS = {
@@ -84,6 +80,9 @@ EXCLUDED_FILENAMES_CONTAINS = {
 MAX_SOURCE_FILE_BYTES = 1_000_000
 
 
+_EXCLUDED_NAMES_LOWER = {name.casefold() for name in EXCLUDED_NAMES}
+
+
 def should_include_file(root: str | Path, file_path: str | Path) -> bool:
     root = Path(root).resolve()
     path = Path(file_path).resolve()
@@ -102,7 +101,7 @@ def should_include_file(root: str | Path, file_path: str | Path) -> bool:
     if parts & EXCLUDED_DIRS:
         return False
 
-    if name in EXCLUDED_NAMES:
+    if name in _EXCLUDED_NAMES_LOWER:
         return False
 
     if any(token in name for token in EXCLUDED_FILENAMES_CONTAINS):
@@ -115,7 +114,7 @@ def should_include_file(root: str | Path, file_path: str | Path) -> bool:
         return False
 
     # Exclude build artifact files with hash patterns
-    if BUILD_ARTIFACT_PATTERN.search(name):
+    if BUILD_ARTIFACT_PATTERN.fullmatch(path.name):
         return False
 
     try:
@@ -127,3 +126,13 @@ def should_include_file(root: str | Path, file_path: str | Path) -> bool:
         return False
 
     return True
+
+def iter_source_files(repository_path: str | Path):
+    """Walk only eligible subtrees. Keep the same containment checks as indexing."""
+    root = Path(repository_path).resolve()
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d.casefold() not in EXCLUDED_DIRS)
+        for name in sorted(files):
+            path = Path(directory) / name
+            if should_include_file(root, path):
+                yield path

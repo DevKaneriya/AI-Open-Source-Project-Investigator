@@ -453,7 +453,7 @@ class CitationValidationService:
                 lines = target_file.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError as exc:
                 logger.debug("Could not read %s: %s", citation.file, exc)
-                return None
+                return f"Unable to read citation file: {citation.file}."
             if citation.start_line > len(lines) or citation.end_line > len(lines):
                 return (
                     f"Citation lines {citation.start_line}-{citation.end_line} exceed file length "
@@ -862,6 +862,9 @@ class CitationValidationService:
 
         # 5. "X calls Y" requires the call site in the cited code.
         for target in _CALL_CLAIM_RE.findall(text):
+            target = target.rstrip(".")
+            if target.lower() in {"a", "an", "the", "to", "from", "this", "its", "are", "in", "and", "for", "on", "that", "it"}:
+                continue
             short = target.split(".")[-1].lower()
             if len(short) > 2 and not re.search(rf"\b{re.escape(short)}\s*\(", cited_haystack):
                 reasons.append(f"Claim citing {ids} says something calls {target}, but no such call appears in the cited code.")
@@ -1034,10 +1037,16 @@ class CitationValidationService:
             try:
                 rewritten = self._llm_rewrite(answer, evidence, validation_result)
                 if rewritten:
-                    text, llm_limitations, llm_confidence = rewritten
-                    text = normalize_citation_markers(text)
-                    limitations.extend(l for l in llm_limitations if l not in limitations)
-                    confidence = llm_confidence
+                    proposed, llm_limitations, llm_confidence = rewritten
+                    proposed = normalize_citation_markers(proposed)
+                    # Don't let a failed rewrite erase supported findings.
+                    supported = [c for c in evaluated if c["status"] == "supported" and c["ids"]]
+                    revised = self.analyze_claims(proposed, registry, scope)
+                    good = [c for c in revised if c["status"] == "supported" and c["ids"]]
+                    if good and len(good) >= len(supported):
+                        text = proposed
+                        limitations.extend(l for l in llm_limitations if l not in limitations)
+                        confidence = llm_confidence
             except Exception as exc:
                 logger.warning("LLM citation repair failed, using deterministic repair: %s", exc)
 
@@ -1079,10 +1088,12 @@ class CitationValidationService:
             text = (text + "\n\n" if text else "") + "**Unverified statements removed:**\n" + notes
 
         remaining = [
-            c for c in self.analyze_claims(text, registry, scope) if c["status"] == "supported"
+            c for c in self.analyze_claims(text, registry, scope) if c["status"] == "supported" and c["ids"]
         ]
         if not remaining:
             confidence = "insufficient"
+            if not _EID_RE.search(text) and not removed_reasons and evaluated:
+                text = "The explanation could not be verified against the retrieved sources."
         elif confidence == "high" and (removed_reasons or stripped_ids or validation_result.unsupported_claims):
             confidence = "partial"
 
@@ -1132,7 +1143,7 @@ REWRITE the answer following these strict rules:
         )
         valid_ev_summary = [
             f"[{ev['evidence_id']}] {sig.normalize_path(ev.get('file'))}:{ev.get('start_line')}-{ev.get('end_line')} "
-            f"({ev.get('symbol') or ''}): {sig.evidence_text(ev)[:180]}"
+            f"({ev.get('symbol') or ''}): {sig.evidence_text(ev)[:650]}"
             for ev in ordered
         ][:12]
         registry = _registry(evidence)
@@ -1152,7 +1163,7 @@ HALLUCINATED IDS DETECTED:
 VALID AVAILABLE EVIDENCE ({len(registry)} items):
 {chr(10).join(valid_ev_summary)}
 
-Return the repaired answer with ONLY valid citations [E#] and appropriate confidence."""
+End every factual sentence inside the answer string with its supporting [E#] before the period. The separate cited_evidence_ids list is not enough. Omit claims without a supporting excerpt."""
 
         raw = self.llm_service.generate_structured(
             system_prompt=system_prompt,

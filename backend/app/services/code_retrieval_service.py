@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from backend.app.services.file_filter_service import should_include_file
+
 
 class CodeRetrievalService:
     # Minimum lines to return; short symbols are padded with surrounding context.
@@ -23,11 +25,18 @@ class CodeRetrievalService:
         if not target_file.is_file():
             raise FileNotFoundError("Source file not found.")
 
+        if not should_include_file(root, target_file):
+            raise ValueError("File is excluded from source retrieval.")
+        if start_line < 1 or end_line < start_line:
+            raise ValueError("Invalid source line range.")
+
         lines = target_file.read_text(
             encoding="utf-8"
         ).splitlines()
 
-        start_index = max(start_line - 1, 0)
+        if start_line > len(lines):
+            raise ValueError("Source line is beyond the end of the file.")
+        start_index = start_line - 1
         end_index = min(end_line, len(lines))
 
         # Expand range for very short snippets so the caller gets enough
@@ -61,6 +70,11 @@ class CodeRetrievalService:
 
         if not target_file.is_file():
             raise FileNotFoundError("Source file not found.")
+
+        if not should_include_file(root, target_file):
+            raise ValueError("File is excluded from source retrieval.")
+        if start_line < 1 or end_line < start_line:
+            raise ValueError("Invalid source line range.")
 
         lines = target_file.read_text(
             encoding="utf-8"

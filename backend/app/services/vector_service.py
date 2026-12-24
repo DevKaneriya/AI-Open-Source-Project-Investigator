@@ -18,7 +18,9 @@ class VectorService:
     VECTOR_SIZE = 384
 
     def __init__(self):
-        qdrant_path = (
+        from backend.app.core.config import settings
+
+        qdrant_path = Path(settings.qdrant_path) if settings.qdrant_path else (
             Path(__file__).resolve().parents[3]
             / "data"
             / "qdrant"

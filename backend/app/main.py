@@ -3,10 +3,11 @@ import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from fastapi import Depends, HTTPException
 from datetime import datetime, timezone
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
@@ -134,6 +135,11 @@ investigation_graph_service = InvestigationGraphService(
 class RepositoryRequest(BaseModel):
     repository_url: str
 
+    @field_validator("repository_url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        return GitHubService.normalize_url(value)
+
 
 
 @app.get("/health", tags=["Health"])
@@ -143,6 +149,21 @@ async def health_check():
         "service": "AI Open-Source Project Investigator",
         "timestamp": datetime.now(timezone.utc).isoformat(),
             }
+
+@app.get("/ready", tags=["Health"])
+def readiness(db: Session = Depends(get_db)):
+    """Check the configured stores; /health remains a cheap process liveness probe."""
+    try:
+        db.execute(text("SELECT 1 FROM repositories LIMIT 1"))
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Database readiness failed: %s", type(exc).__name__)
+        raise HTTPException(503, "Database unavailable. Check DATABASE_URL and migrations.") from exc
+    try:
+        vector_service.count_repository(-1)
+    except Exception as exc:
+        raise HTTPException(503, "Vector storage unavailable.") from exc
+    return {"status": "ready", "vector_backend": settings.vector_backend}
+
 
 @app.post("/repositories/scan")
 def scan_repository(request: RepositoryRequest):
@@ -182,6 +203,9 @@ def index_repository(
         repository.id,
         repository.local_path,
     )
+    if not result["indexed_files"]:
+        repository_service.set_status(db, repository.id, "cloned")
+        raise HTTPException(422, "No supported source files were found in the checkout.")
     repository_service.set_status(db, repository.id, "parsed")
     return result
 
@@ -278,6 +302,8 @@ def get_source(
             detail="Repository has not been cloned.",
         )
 
+    if start_line < 1 or end_line < start_line:
+        raise HTTPException(400, "Invalid source line range.")
     try:
         return code_retrieval_service.get_source(
             repository_path=repository.local_path,
@@ -295,7 +321,7 @@ def get_source(
     except ValueError:
         raise HTTPException(
             status_code=400,
-            detail="Invalid file path.",
+            detail="Invalid source path or line range.",
         )
         
         
@@ -482,53 +508,16 @@ def investigate_repository_bulk(
         if idx > 1 and delay_between_queries > 0:
             time.sleep(delay_between_queries)
 
-        # --- per-query stage timers ---
         t_query_start = time.time()
-        t_retrieval_start: float | None = None
-        t_answer_start: float | None = None
-        t_query_end: float | None = None
-
-        # Isolate each query so failures don't affect neighbours
-        retrieval_result: dict | None = None
-        investigation_answer = None
-        error_msg: str | None = None
-        error_type: str | None = None
-        question_type: str | None = None
-
+        response = None
+        error_msg = error_type = None
         try:
-            # ── Stage 1: retrieval (includes query analysis internally) ──
-            t_retrieval_start = time.time()
-            retrieval_result = retrieval_service.retrieve(
-                db=db,
-                repository_id=repository_id,
-                query=query,
-                semantic_limit=10,
-            )
-            t_retrieval_end = time.time()
-
-            evidence = retrieval_result.get("evidence", [])
-            question_type = retrieval_result["query_analysis"].get("question_type")
-            repo_info = retrieval_result["repository"]
-
-            # Stage timing is available from the retrieval summary when present
-            retrieval_summary = retrieval_result.get("summary", {})
-            # query_analysis sub-timing is embedded inside retrieval execution time
-            retrieval_execution = retrieval_summary.get(
-                "execution_time_seconds",
-                round(t_retrieval_end - t_retrieval_start, 3),
-            )
-
-            # ── Stage 2: answer generation ──
-            t_answer_start = time.time()
-            investigation_answer = answer_generation_service.generate_answer(
-                question=query,
-                evidence=evidence,
-                question_type=question_type,
-                repository_name=repo_info.get("name"),
-            )
-            t_answer_end = time.time()
-            answer_execution = round(t_answer_end - t_answer_start, 3)
-
+            response = investigation_graph_service.run(db=db, repository_id=repository_id, query=query)
+            generation_error = response.metadata.get("generation_error")
+            if generation_error and not response.metadata.get("definition_fallback"):
+                error_type = generation_error
+                rate_limit_hit = generation_error == "rate_limit"
+                error_msg = response.investigation.answer
         except Exception as exc:
             error_msg = str(exc)
             is_rate_limit = "rate limit" in error_msg.lower() or "429" in error_msg
@@ -555,19 +544,17 @@ def investigate_repository_bulk(
         total_query_time = round(t_query_end - t_query_start, 3)
 
         # ── Build per-query result ──
-        if investigation_answer is not None and retrieval_result is not None:
-            # Compute per-stage breakdown
-            retrieval_stage_seconds = round(
-                (t_answer_start - t_retrieval_start) if t_answer_start and t_retrieval_start else 0.0,
-                3,
-            )
-            answer_stage_seconds = round(
-                (t_query_end - t_answer_start) if t_answer_start else 0.0,
-                3,
-            )
-            # query_analysis is the portion of retrieval that happens before search
-            retrieval_summary = retrieval_result.get("summary", {})
+        if response is not None and not error_type:
+            retrieval_summary = response.evidence_summary
+            timings = retrieval_summary.get("stage_times", {})
+            retrieval_stage_seconds = round(sum(
+                value for key, value in timings.items()
+                if key.startswith(("query_analysis", "plan_retrieval", "retrieve_", "collect_rank", "evaluate_"))
+            ), 3)
+            answer_stage_seconds = timings.get("answer_generation_seconds", 0.0)
+            investigation_answer = response.investigation
             investigation_answer.execution_time_seconds = total_query_time
+            question_type = response.question_type
 
             results.append({
                 "query_index": idx,
@@ -576,6 +563,7 @@ def investigate_repository_bulk(
                 "status": "success",
                 "investigation": investigation_answer.model_dump(),
                 "evidence_summary": retrieval_summary,
+                "metadata": response.metadata,
                 "execution_time_seconds": total_query_time,
                 "stage_times": {
                     # retrieval includes query-analysis + all search stages
@@ -670,12 +658,16 @@ def index_repository_vectors(
     Resumable: call again until the response says ``done: true``. Each call
     stays short, so large repositories never hit HTTP timeouts.
     """
+    if db.get(Repository, repository_id) is None:
+        raise HTTPException(404, "Repository not found.")
     try:
         result = vector_indexing_service.index_chunks(
             db=db,
             repository_id=repository_id,
             time_budget_seconds=min(max(time_budget_seconds, 5.0), 600.0),
         )
+        if not result["chunks_total"]:
+            raise HTTPException(409, "No chunks available. Parse and chunk the repository first.")
         if result["done"]:
             repository_service.set_status(db, repository_id, "indexed")
         return result
@@ -719,6 +711,8 @@ def create_repository_chunks(
             repository_id=repository_id,
             repository_path=repository.local_path,
         )
+        if not chunks:
+            raise HTTPException(409, "No searchable chunks were created. Check the source files and run parsing first.")
         repository_service.set_status(db, repository_id, "chunked")
 
         return {

@@ -300,7 +300,7 @@ class RepositoryInventory:
 class RepositoryInventoryService:
     """Builds (and caches) a RepositoryInventory for a repository checkout."""
 
-    _cache: dict[str, tuple[float, str, RepositoryInventory]] = {}
+    _cache: dict[str, tuple[float, tuple, RepositoryInventory]] = {}
     _lock = threading.Lock()
     CACHE_SECONDS = 600
 
@@ -308,21 +308,24 @@ class RepositoryInventoryService:
         root = Path(repository_path).resolve()
         key = str(root)
         files = self._walk(root)
-        signature = f"{len(files)}:{max((m for _, m in files), default=0):.0f}"
+        # A count and rounded newest mtime miss renames and rapid edits.
+        signature = tuple(files)
         with self._lock:
             cached = self._cache.get(key)
             if cached and cached[1] == signature and time.time() - cached[0] < self.CACHE_SECONDS:
                 return cached[2]
         inventory = self._build(root, files)
         with self._lock:
+            if key not in self._cache and len(self._cache) >= 32:
+                del self._cache[min(self._cache, key=lambda k: self._cache[k][0])]
             self._cache[key] = (time.time(), signature, inventory)
         return inventory
 
     # ------------------------------------------------------------------ walk
 
     @staticmethod
-    def _walk(root: Path) -> list[tuple[Path, float]]:
-        found: list[tuple[Path, float]] = []
+    def _walk(root: Path) -> list[tuple[Path, int]]:
+        found: list[tuple[Path, int]] = []
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".") or d == ".github")
             for name in sorted(filenames):
@@ -332,7 +335,9 @@ class RepositoryInventoryService:
                     continue
                 path = Path(dirpath) / name
                 try:
-                    found.append((path, path.stat().st_mtime))
+                    if path.is_symlink() or not path.resolve().is_relative_to(root):
+                        continue
+                    found.append((path, path.stat().st_mtime_ns))
                 except OSError:
                     continue
                 if len(found) >= MAX_FILES:
@@ -341,7 +346,7 @@ class RepositoryInventoryService:
 
     # ----------------------------------------------------------------- build
 
-    def _build(self, root: Path, files: list[tuple[Path, float]]) -> RepositoryInventory:
+    def _build(self, root: Path, files: list[tuple[Path, int]]) -> RepositoryInventory:
         inv = RepositoryInventory(root=str(root), complete=len(files) < MAX_FILES)
         inv.sites = {c: [] for c in RepositoryInventory.CATEGORIES}
         lockfiles: dict[str, Path] = {}
@@ -371,6 +376,7 @@ class RepositoryInventoryService:
                     continue
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
+                inv.complete = False
                 continue
             inv.files_scanned += 1
             ext = path.suffix.lower()
@@ -832,6 +838,22 @@ def lockfile_windows(inv: RepositoryInventory, max_windows: int = 3) -> list[dic
         if len(windows) >= max_windows:
             break
     return windows[:max_windows]
+
+
+def package_windows(inv: RepositoryInventory) -> list[dict]:
+    """Show actual package entry code for non-web Python projects."""
+    if inv.has("backend_entry") or inv.app_endpoints or inv.frontend_files:
+        return []
+    paths = [p for p in inv.file_paths if p.endswith(("/__init__.py", "/__main__.py"))
+             and not sig.is_indirect(p)]
+    windows = []
+    for path in sorted(paths, key=lambda p: (p.count("/"), p))[:6]:
+        item = window(inv.root, path, 1, 42, path, "package")
+        if item and item["content"].strip():
+            windows.append(item)
+        if len(windows) == 2:
+            break
+    return windows
 
 
 def config_windows(inv: RepositoryInventory, max_windows: int = 3) -> list[dict]:

@@ -4,7 +4,7 @@ Formatting and presentation utilities for OpenSource Investigator UI.
 
 from datetime import datetime, timezone
 import re
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 
 def format_timestamp(ts: str | float | int | None) -> str:
@@ -107,13 +107,16 @@ def generate_github_permalink(
 
     clean_file = file_path.strip().replace("\\", "/")
     # Reject paths with directory traversal attempts or absolute windows/posix paths
-    if ".." in clean_file or clean_file.startswith(("/", "\\")):
+    if not clean_file or re.match(r"^[a-zA-Z]:", clean_file) or ".." in clean_file.split("/") or clean_file.startswith(("/", "\\")):
         return None
 
     parsed = urlparse(repo_url)
-    if parsed.netloc.lower() not in ("github.com", "www.github.com"):
+    if parsed.scheme != "https" or parsed.netloc.lower() not in ("github.com", "www.github.com"):
         return None
 
+    if parsed.query or parsed.fragment or not re.fullmatch(r"/[\w.-]+/[\w.-]+/?", parsed.path):
+        return None
+    clean_file = quote(clean_file, safe="/")
     clean_repo = repo_url.rstrip("/")
     if clean_repo.endswith(".git"):
         clean_repo = clean_repo[:-4]

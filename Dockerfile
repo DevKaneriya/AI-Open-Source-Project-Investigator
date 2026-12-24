@@ -3,8 +3,6 @@
 # See docs/DEPLOYMENT.md.
 FROM python:3.12-slim
 
-ARG TORCH_VERSION=2.15.0
-
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
@@ -27,13 +25,9 @@ WORKDIR $HOME/app
 
 # Dependencies first so code changes don't reinstall them. CPU-only torch
 # keeps the image small; the constraints pin everything else to tested versions.
-COPY --chown=user requirements.txt deploy/constraints.txt ./deploy-reqs/
-COPY --chown=user frontend/requirements.txt ./deploy-reqs/frontend-requirements.txt
-RUN pip install --user "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --user \
-        -r deploy-reqs/requirements.txt \
-        -r deploy-reqs/frontend-requirements.txt \
-        -c deploy-reqs/constraints.txt
+COPY --chown=user requirements.txt ./
+COPY --chown=user deploy/constraints.txt ./deploy/constraints.txt
+RUN pip install --user -r requirements.txt
 
 # Bake the embedding model into the image so a cold start doesn't download it.
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5')"

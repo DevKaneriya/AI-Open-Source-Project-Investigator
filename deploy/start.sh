@@ -24,7 +24,7 @@ python -m alembic upgrade head
     done
 ) &
 
-echo "Waiting for the API to become healthy..."
+echo "Waiting for the API to become ready..."
 python - <<'PY'
 import time
 import urllib.request
@@ -32,15 +32,15 @@ import urllib.request
 deadline = time.time() + 300
 while time.time() < deadline:
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=3) as response:
+        with urllib.request.urlopen("http://127.0.0.1:8000/ready", timeout=3) as response:
             if response.status == 200:
-                print("API is healthy.")
+                print("API is ready.")
                 break
     except Exception:
         pass
     time.sleep(2)
 else:
-    raise SystemExit("API did not become healthy within 5 minutes.")
+    raise SystemExit("API did not become ready within 5 minutes.")
 PY
 
 exec python -m streamlit run frontend/streamlit_app.py \

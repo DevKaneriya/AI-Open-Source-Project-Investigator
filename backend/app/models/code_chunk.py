@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.app.core.database import Base
+from backend.app.core.database import Base, utc_now_naive
 
 
 class CodeChunk(Base):
@@ -55,6 +55,6 @@ class CodeChunk(Base):
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=datetime.utcnow,
+        default=utc_now_naive,
         nullable=False,
     )

@@ -141,6 +141,9 @@ Return ONLY the JSON object with these fields:
                     self._MAX_RETRIES + 1,
                     exc,
                 )
+                if "rate limit" in str(exc).lower() or "429" in str(exc):
+                    # Provider retries were already exhausted by LLMService.
+                    raise
                 if attempt < self._MAX_RETRIES:
                     continue
                 raise RuntimeError(
@@ -221,6 +224,26 @@ Return ONLY the JSON object with these fields:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def requested_files(query: str) -> list[str]:
+        paths = re.findall(
+            r"[\w./-]+\.(?:py|[cm]?[jt]sx?|go|rs|java|rb|php|vue|json|ya?ml|sql|toml|md|html|css)\b",
+            query.replace("\\", "/"), re.I,
+        )
+        return list(dict.fromkeys(
+            path.removeprefix("./") for path in paths
+            if path.lower() not in {"node.js", "next.js", "vue.js", "react.js", "express.js"}
+        ))
+
+    @staticmethod
+    def location_target(query: str) -> str | None:
+        """Only literal location questions, never a trace or explanation."""
+        match = re.fullmatch(
+            r"\s*where\s+is\s+(?:(?:the\s+)?(?:function|class|method)\s+)?"
+            r"`?([a-zA-Z_]\w*)(?:\(\))?`?\s+defined\s*[?.]?\s*", query, re.I,
+        )
+        return match.group(1) if match else None
+
+    @staticmethod
     def _deterministic_fallback(query: str) -> QueryAnalysis:
         """Build a minimal QueryAnalysis from the raw query text.
 
@@ -231,10 +254,12 @@ Return ONLY the JSON object with these fields:
         - Guess question_type from keywords
         """
         # Identify likely identifiers (CamelCase, snake_case, etc.)
-        identifier_pattern = re.compile(
-            r"\b([A-Z][a-zA-Z0-9]+(?:[A-Z][a-zA-Z0-9]*)*|[a-z_][a-z_0-9]*(?:_[a-z_0-9]+)+)\b"
-        )
-        identifiers = list(dict.fromkeys(identifier_pattern.findall(query)))[:5]
+        # A sentence opener ("Where", "How") isn't a symbol. Preserve
+        # lowerCamelCase, snake_case, quoted names and explicit calls.
+        identifiers = list(dict.fromkeys(re.findall(
+            r"\b(?:[A-Za-z_]\w*_[A-Za-z0-9_]\w*|[A-Za-z_]\w*[A-Z]\w*|[A-Za-z_]\w*(?=\s*\())\b"
+            r"|(?<=`)[A-Za-z_]\w*(?=`)", query
+        )))[:5]
 
         # Stopword-stripped text terms
         stopwords = {
@@ -253,7 +278,9 @@ Return ONLY the JSON object with these fields:
 
         # Guess question type
         q_lower = query.lower()
-        if any(kw in q_lower for kw in ("architecture", "structure", "overview", "what is this", "explain the project", "describe the project")):
+        if QueryAnalyzerService.requested_files(query):
+            qt = QuestionType.FILE_EXPLANATION
+        elif any(kw in q_lower for kw in ("architecture", "structure", "overview", "what is this", "explain the project", "describe the project")):
             qt = QuestionType.ARCHITECTURAL_OVERVIEW
         elif any(kw in q_lower for kw in ("end to end", "frontend", "backend", "request flow", "from ui to")):
             qt = QuestionType.END_TO_END_FLOW

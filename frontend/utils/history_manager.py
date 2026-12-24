@@ -20,7 +20,7 @@ from frontend.utils.errors import report_error
 
 logger = logging.getLogger(__name__)
 
-HISTORY_FILE = Path(__file__).resolve().parent.parent / ".investigation_history.json"
+HISTORY_FILE = Path(os.environ.get("INVESTIGATOR_HISTORY_FILE") or (Path(__file__).resolve().parent.parent / ".investigation_history.json"))
 MAX_HISTORY_ENTRIES = 20
 
 
