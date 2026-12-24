@@ -18,6 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.models.code_chunk import CodeChunk
+from backend.app.models.code_symbol import CodeSymbol
+from backend.app.models.repository_file import RepositoryFile
+from backend.app.services.search_normalizer import SearchNormalizer
 from backend.app.services.embedding_service import EmbeddingService
 from backend.app.services.vector_service import VectorService
 
@@ -65,12 +68,10 @@ class VectorIndexingService:
     def _index(self, db: Session, repository_id: int, time_budget_seconds: float | None) -> dict:
         started = time.perf_counter()
 
-        chunks = db.scalars(
-            select(CodeChunk)
-            .where(CodeChunk.repository_id == repository_id)
-            .order_by(CodeChunk.id)
-        ).all()
-        chunk_ids = {chunk.id for chunk in chunks}
+        # Resuming a time-limited upload should not reload every source body.
+        chunk_ids = set(db.scalars(
+            select(CodeChunk.id).where(CodeChunk.repository_id == repository_id)
+        ))
 
         existing = self.vector_service.existing_ids(repository_id)
         # Vectors of chunks that no longer exist (the repository was re-chunked).
@@ -79,7 +80,7 @@ class VectorIndexingService:
             self.vector_service.delete_ids(stale)
             existing -= stale
 
-        pending = [chunk for chunk in chunks if chunk.id not in existing]
+        pending = sorted(chunk_ids - existing)
         indexed_now = 0
 
         for start in range(0, len(pending), self.EMBEDDING_BATCH_SIZE):
@@ -87,10 +88,24 @@ class VectorIndexingService:
                 time.perf_counter() - started >= time_budget_seconds
             ):
                 break
-            batch = pending[start:start + self.EMBEDDING_BATCH_SIZE]
+            ids = pending[start:start + self.EMBEDDING_BATCH_SIZE]
+            rows = db.execute(
+                select(CodeChunk, RepositoryFile.path, CodeSymbol.qualified_name)
+                .join(RepositoryFile, RepositoryFile.id == CodeChunk.file_id)
+                .outerjoin(CodeSymbol, (CodeSymbol.id == CodeChunk.symbol_id)
+                           & (CodeSymbol.file_id == CodeChunk.file_id))
+                .where(CodeChunk.id.in_(ids), CodeChunk.repository_id == repository_id,
+                       RepositoryFile.repository_id == repository_id)
+                .order_by(CodeChunk.id)
+            ).all()
+            batch = [chunk for chunk, _, _ in rows]
+            if len(batch) != len(ids):
+                raise RuntimeError("Chunk index changed or contains mismatched files; retry indexing.")
             embeddings = self.embedding_service.embed_many(
-                [self._build_embedding_text(chunk) for chunk in batch]
+                [self._build_embedding_text(chunk, path, name) for chunk, path, name in rows]
             )
+            if len(embeddings) != len(batch):
+                raise RuntimeError("Embedding count did not match chunk count.")
             self.vector_service.upsert(
                 [
                     PointStruct(
@@ -111,27 +126,26 @@ class VectorIndexingService:
             indexed_now += len(batch)
 
         vectors_total = len(existing) + indexed_now
-        remaining = len(chunks) - vectors_total
+        remaining = len(chunk_ids) - vectors_total
         elapsed = time.perf_counter() - started
         logger.info(
             "Repository %s: embedded %d chunks in %.1fs (%d/%d done, %d remaining)",
-            repository_id, indexed_now, elapsed, vectors_total, len(chunks), remaining,
+            repository_id, indexed_now, elapsed, vectors_total, len(chunk_ids), remaining,
         )
         return {
             "repository_id": repository_id,
             "chunks_indexed": indexed_now,
             "vectors_total": vectors_total,
-            "chunks_total": len(chunks),
+            "chunks_total": len(chunk_ids),
             "remaining": remaining,
             "done": remaining == 0,
             "total_time": round(elapsed, 2),
         }
 
     @staticmethod
-    def _build_embedding_text(chunk):
-        return (
-            f"File ID: {chunk.file_id}\n"
-            f"Symbol ID: {chunk.symbol_id}\n"
-            f"Lines: {chunk.start_line}-{chunk.end_line}\n\n"
-            f"{chunk.content}"
-        )
+    def _build_embedding_text(chunk, path: str, name: str | None) -> str:
+        # Searchable context belongs at the front, before model truncation.
+        header = "File: " + path.replace("\\", "/")
+        if name:
+            header += f"\nSymbol: {name} ({SearchNormalizer.normalize(name)})"
+        return f"{header}\n\n{chunk.content}"

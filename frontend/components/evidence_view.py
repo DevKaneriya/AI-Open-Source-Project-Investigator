@@ -16,6 +16,7 @@ def render_evidence_citations(
     citations: list[dict[str, Any]] | None,
     repository_url: str | None = None,
     answer_text: str | None = None,
+    revision: str = "HEAD",
 ) -> None:
     """
     Render expandable source code evidence cards with syntax-highlighted code snippets,
@@ -71,7 +72,7 @@ def render_evidence_citations(
 
             # Safe GitHub Permalink
             gh_url = generate_github_permalink(
-                repository_url, file_path, start_line, end_line
+                repository_url, file_path, start_line, end_line, branch=revision
             )
             if gh_url:
                 st.link_button(

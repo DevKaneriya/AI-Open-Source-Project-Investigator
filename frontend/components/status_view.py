@@ -22,8 +22,8 @@ from frontend.utils.formatting import format_timestamp, format_execution_time
 from frontend.utils.skeleton import block_skeleton, status_html
 
 SUBSYSTEMS = [
-    ("PostgreSQL", "Stores repositories, files, symbols, imports and chunks.", "Checked through repository requests"),
-    ("Vector store", "Chunk embeddings for semantic search: Qdrant locally, pgvector in PostgreSQL when hosted.", "Checked through indexing and search"),
+    ("PostgreSQL", "Stores repositories, files, symbols, imports and chunks.", "Checked by /ready"),
+    ("Vector store", "Chunk embeddings for semantic search: Qdrant locally, pgvector in PostgreSQL when hosted.", "Checked by /ready"),
     ("Groq LLM", "Analyses questions, evaluates evidence, writes and verifies answers.", "Checked through investigations"),
     ("BGE embeddings", "BAAI/bge-small-en-v1.5 model producing 384-dimensional vectors.", "Checked through indexing and search"),
 ]
@@ -32,7 +32,12 @@ SUBSYSTEMS = [
 def _probe(api_client: ApiClient) -> tuple[dict[str, Any] | None, str | None, float | None]:
     started = time.time()
     try:
-        return api_client.health_check(), None, time.time() - started
+        health = api_client.health_check()
+        try:
+            health["storage"] = api_client.readiness_check()
+        except ApiClientError as exc:
+            return health, exc.message, time.time() - started
+        return health, None, time.time() - started
     except BackendConnectionError:
         return None, f"Connection refused at {api_client.base_url}.", None
     except BackendTimeoutError:
@@ -56,7 +61,10 @@ def render_status_view(api_client: ApiClient) -> None:
         health, error, latency = _probe(api_client)
     healthy = bool(health) and health.get("status") == "healthy"
 
-    if healthy:
+    if healthy and error:
+        st.warning(backend_unavailable_message() if demo_mode() else
+                   f"**API online, but storage readiness failed.** {error}")
+    elif healthy:
         st.success("**Backend is online and healthy.**", icon=":material/check_circle:")
         c1, c2 = st.columns(2)
         with c1:
@@ -88,8 +96,7 @@ def render_status_view(api_client: ApiClient) -> None:
 
     st.html('<div class="oi-section-label" style="margin-top:1.5rem">Subsystems</div>')
     st.caption(
-        "Only the API server has a dedicated health check. The services below are used by the "
-        "backend and are exercised when you index or investigate."
+        "Readiness checks database and vector access. Indexing and investigations test model availability."
     )
     # Row by row so cards keep their order when columns stack on small screens
     for row_start in range(0, len(SUBSYSTEMS), 2):

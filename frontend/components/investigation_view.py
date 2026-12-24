@@ -44,6 +44,16 @@ QUERY_KEY = "query_input_area"
 EXAMPLE_KEY = "example_pills"
 
 
+def _result_status(result: dict) -> str:
+    """A model outage is not a verdict about the repository's evidence."""
+    confidence = (result.get("investigation") or {}).get("confidence", "unknown")
+    metadata = result.get("metadata")
+    error = metadata.get("generation_error") if isinstance(metadata, dict) else None
+    if confidence == "insufficient" and error:
+        return "model rate limited" if error == "rate_limit" else "model unavailable"
+    return confidence
+
+
 def _use_example() -> None:
     choice = st.session_state.get(EXAMPLE_KEY)
     if choice:
@@ -190,14 +200,13 @@ def _run_investigation(api_client: ApiClient, query: str) -> None:
         return
 
     st.session_state["latest_investigation"] = result
-    investigation = result.get("investigation")
     save_history_entry(
         {
             "repository_id": target_repo_id,
             "repository_name": target_repo_name,
             "query": query,
             "timestamp": result.get("metadata", {}).get("timestamp") or time.time(),
-            "confidence": investigation.get("confidence") if isinstance(investigation, dict) else "unknown",
+            "confidence": _result_status(result),
             "response": result,
         }
     )
@@ -253,7 +262,7 @@ def render_investigation_view(api_client: ApiClient) -> None:
             _run_investigation(api_client, query_text.strip())
 
     latest = st.session_state.get("latest_investigation")
-    if latest:
+    if latest and (latest.get("repository") or {}).get("id") == selected_repo.get("id"):
         st.divider()
         render_investigation_result(latest)
 
@@ -277,7 +286,7 @@ def render_investigation_result(result: dict[str, Any]) -> None:
         repo_info = {}
 
     answer = investigation.get("answer", "")
-    confidence = investigation.get("confidence", "unknown")
+    confidence = _result_status(result)
     limitations = investigation.get("limitations", [])
     citations = investigation.get("citations", [])
     question = investigation.get("question") or result.get("query", "")
@@ -317,10 +326,19 @@ def render_investigation_result(result: dict[str, Any]) -> None:
         )
 
     repo_url = repo_info.get("url") or (st.session_state.get("selected_repo") or {}).get("url")
+    if metadata.get("generation_error") and metadata.get("definition_fallback"):
+        st.info("The language model was rate limited." if metadata["generation_error"] == "rate_limit"
+                else "The language model could not finish the explanation.")
+    leads = evidence_summary.get("source_leads") or []
+    if leads and not citations:
+        st.caption("Matching source excerpts, not a verified answer. Open the files to investigate further.")
+    elif not citations and evidence_summary.get("evidence_count") == 0:
+        st.caption("No usable source matched. Try an exact file path, function name, or route, and check indexing status.")
     render_evidence_citations(
-        citations=citations,
+        citations=citations or leads,
         repository_url=repo_url,
         answer_text=answer,
+        revision=repo_info.get("revision") or "HEAD",
     )
 
     with st.expander("Investigation diagnostics", icon=":material/insights:"):

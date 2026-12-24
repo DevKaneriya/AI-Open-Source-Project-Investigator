@@ -82,7 +82,7 @@ class RepositoryService:
             return repo.status
 
         # Vector count unknown (Qdrant unavailable) is treated as present.
-        has_vectors = vector_count is None or vector_count > 0
+        has_vectors = vector_count is None or vector_count == chunk_count
         reached = {
             "indexed": bool(chunk_count) and has_vectors,
             "chunked": bool(chunk_count),
@@ -98,10 +98,10 @@ class RepositoryService:
             for stage in reversed(RepositoryService.PIPELINE_STAGES[: start + 1]):
                 if reached[stage]:
                     return stage
-            return repo.status
+            return "pending"
 
         # Legacy rows were never advanced past "cloned"; infer from the data.
-        if vector_count and chunk_count:
+        if chunk_count and vector_count == chunk_count:
             return "indexed"
         for stage in ("chunked", "parsed", "cloned"):
             if reached[stage]:
@@ -170,13 +170,13 @@ class RepositoryService:
         return "deleted"
 
     def add_repository(self, db: Session, repository_url: str) -> dict:
-        repository_url = repository_url.rstrip("/")
-
+        repository_url = GitHubService.normalize_url(repository_url)
+        canonical = repository_url.lower()
         existing_repository = db.scalar(
-            select(Repository).where(Repository.url == repository_url)
+            select(Repository).where(func.lower(Repository.url).in_([canonical, canonical + ".git"]))
         )
 
-        if existing_repository:
+        if existing_repository and existing_repository.status != "failed":
             return {
                 "id": existing_repository.id,
                 "url": existing_repository.url,
@@ -187,12 +187,8 @@ class RepositoryService:
 
         repository_name = self._get_repository_name(repository_url)
 
-        repository = Repository(
-            url=repository_url,
-            name=repository_name,
-            status="cloning",
-        )
-
+        repository = existing_repository or Repository(url=repository_url, name=repository_name)
+        repository.status = "cloning"
         db.add(repository)
         db.commit()
         db.refresh(repository)
@@ -209,6 +205,7 @@ class RepositoryService:
             db.refresh(repository)
 
         except Exception:
+            db.rollback()
             repository.status = "failed"
             db.commit()
             raise

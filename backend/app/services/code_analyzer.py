@@ -17,14 +17,18 @@ class CodeAnalyzer:
         classes = []
         imports = []
 
+        method_nodes = set()
         for node in ast.walk(tree):
 
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node in method_nodes:
+                    continue  # Already recorded under its owning class.
                 functions.append(
                     self._analyze_function(node)
                 )
 
             elif isinstance(node, ast.ClassDef):
+                method_nodes.update(node.body)
                 classes.append(
                     self._analyze_class(node)
                 )
@@ -49,13 +53,19 @@ class CodeAnalyzer:
         node: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> dict:
 
+        # Walk only executable statements in this scope. Calls in nested
+        # functions, classes or lambdas belong to a different caller.
         calls = []
-
-        for child in ast.walk(node):
+        pending = list(reversed(node.body))
+        while pending:
+            child = pending.pop()
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
             if isinstance(child, ast.Call):
-                call_name = self._get_call_name(child)
-                if call_name:
+                call_name = self._get_call_name(child.func)
+                if call_name and len(call_name) <= 500:
                     calls.append(call_name)
+            pending.extend(reversed(list(ast.iter_child_nodes(child))))
 
         parameters = [
             argument.arg

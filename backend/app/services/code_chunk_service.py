@@ -1,6 +1,7 @@
+from collections import defaultdict
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.models.code_chunk import CodeChunk
@@ -42,6 +43,16 @@ class CodeChunkService:
             statement
         ).all()
 
+        # Fetch symbols once for the repository rather than once per file.
+        by_file = defaultdict(list)
+        symbols = db.scalars(
+            select(CodeSymbol).join(RepositoryFile, RepositoryFile.id == CodeSymbol.file_id)
+            .where(RepositoryFile.repository_id == repository_id)
+            .order_by(CodeSymbol.file_id, CodeSymbol.start_line, CodeSymbol.end_line)
+        ).all()
+        for symbol in symbols:
+            by_file[symbol.file_id].append(symbol)
+
         chunks = []
 
         for repository_file in repository_files:
@@ -56,10 +67,7 @@ class CodeChunkService:
             if not should_include_file(repository_path, file_path):
                 continue
 
-            symbols = self._get_file_symbols(
-                db=db,
-                file_id=repository_file.id,
-            )
+            symbols = by_file[repository_file.id]
 
             if symbols:
                 file_chunks = (
@@ -100,26 +108,6 @@ class CodeChunkService:
 
         return chunks
 
-    @staticmethod
-    def _get_file_symbols(
-        db: Session,
-        file_id: int,
-    ) -> list[CodeSymbol]:
-        statement = (
-            select(CodeSymbol)
-            .where(
-                CodeSymbol.file_id == file_id
-            )
-            .order_by(
-                CodeSymbol.start_line,
-                CodeSymbol.end_line,
-            )
-        )
-
-        return db.scalars(
-            statement
-        ).all()
-
     def _create_symbol_chunks(
         self,
         repository_id: int,
@@ -131,26 +119,42 @@ class CodeChunkService:
 
         chunks = []
 
+        def emit(start, end, symbol_id=None):
+            # BGE truncates long input. Keep the tail searchable, preserve
+            # complete lines and overlap adjacent windows for context.
+            while start <= end:
+                stop = start
+                chars = 0
+                while stop <= end and stop - start < 44:
+                    size = len(lines[stop - 1]) + 1
+                    if stop > start and chars + size > 1500:
+                        break
+                    chars += size
+                    stop += 1
+                chunk = self._build_text_chunk(repository_id, file_id, start, lines[start - 1:stop - 1])
+                if chunk:
+                    chunk.symbol_id = symbol_id
+                    chunks.append(chunk)
+                if stop > end:
+                    break
+                start = stop - min(4, (stop - start) // 3)
+
+        # Retain module-level registrations, imports and configuration that
+        # live outside any symbol. Methods already have their own chunks.
+        cursor = 1
         for symbol in symbols:
-            source = self._get_source_range(
-                lines=lines,
-                start_line=symbol.start_line,
-                end_line=symbol.end_line,
-            )
-
-            if not source.strip():
+            start, end = max(1, symbol.start_line), min(len(lines), symbol.end_line)
+            if start > end:
                 continue
-
-            chunks.append(
-                CodeChunk(
-                    repository_id=repository_id,
-                    file_id=file_id,
-                    symbol_id=symbol.id,
-                    content=source,
-                    start_line=symbol.start_line,
-                    end_line=symbol.end_line,
-                )
-            )
+            if cursor < start:
+                emit(cursor, start - 1)
+            if symbol.symbol_type == "class" and end - start > 44:
+                # Index the class header and leave the remainder for methods
+                # and intervening class-level code, not a second full copy.
+                end = start + 15
+            emit(start, end, symbol.id)
+            cursor = max(cursor, end + 1)
+        emit(cursor, len(lines))
 
         return chunks
 
@@ -289,26 +293,6 @@ class CodeChunkService:
         )
 
     @staticmethod
-    def _get_source_range(
-        lines: list[str],
-        start_line: int,
-        end_line: int,
-    ) -> str:
-        start_index = max(
-            start_line - 1,
-            0,
-        )
-
-        end_index = min(
-            end_line,
-            len(lines),
-        )
-
-        return "\n".join(
-            lines[start_index:end_index]
-        )
-
-    @staticmethod
     def _is_markdown_heading(
         line: str,
     ) -> bool:
@@ -341,19 +325,5 @@ class CodeChunkService:
         db: Session,
         repository_id: int,
     ) -> None:
-        statement = (
-            select(CodeChunk)
-            .where(
-                CodeChunk.repository_id
-                == repository_id
-            )
-        )
-
-        existing_chunks = db.scalars(
-            statement
-        ).all()
-
-        for chunk in existing_chunks:
-            db.delete(chunk)
-
+        db.execute(delete(CodeChunk).where(CodeChunk.repository_id == repository_id))
         db.flush()

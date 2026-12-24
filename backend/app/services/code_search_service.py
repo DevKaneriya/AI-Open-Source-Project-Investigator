@@ -28,13 +28,14 @@ class CodeSearchService:
 
         conditions = []
 
-        for term in search_terms:
-            search_term = f"%{term}%"
+        for term in dict.fromkeys(search_terms):
+            literal = term.replace("!", "!!").replace("_", "!_").replace("%", "!%")
+            search_term = f"%{literal}%"
 
             conditions.extend(
                 [
-                    CodeSymbol.name.ilike(search_term),
-                    CodeSymbol.qualified_name.ilike(search_term),
+                    CodeSymbol.name.ilike(search_term, escape="!"),
+                    CodeSymbol.qualified_name.ilike(search_term, escape="!"),
                 ]
             )
 

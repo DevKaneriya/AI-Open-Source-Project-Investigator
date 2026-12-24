@@ -192,6 +192,9 @@ class ApiClient:
     # Health Check
     # ──────────────────────────────────────────────────────────────────────────
 
+    def readiness_check(self) -> dict[str, Any]:
+        return self._request("GET", "/ready", timeout=8.0)
+
     def health_check(self) -> dict[str, Any]:
         """
         Check process health of the FastAPI backend via GET /health.

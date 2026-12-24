@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from backend.app.core.database import Base
+from backend.app.core.database import Base, utc_now_naive
 
 
 class RepositoryFile(Base):
@@ -22,6 +22,6 @@ class RepositoryFile(Base):
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=datetime.utcnow,
+        default=utc_now_naive,
         nullable=False,
     )

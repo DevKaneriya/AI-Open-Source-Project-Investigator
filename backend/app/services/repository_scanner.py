@@ -1,6 +1,6 @@
 from pathlib import Path
 from collections import Counter
-from backend.app.services.file_filter_service import should_include_file
+from backend.app.services.file_filter_service import iter_source_files
 
 class RepositoryScanner:
 
@@ -9,22 +9,10 @@ class RepositoryScanner:
         Scan a cloned repository and return basic structural information.
         """
 
-        root = Path(repository_path)
-
-        
-        files = [
-            path
-            for path in root.rglob("*")
-            if path.is_file()
-            and should_include_file(root, path)
-        ]
-
-
-        directories = [
-            path
-            for path in root.rglob("*")
-            if path.is_dir()
-        ]
+        root = Path(repository_path).resolve()
+        files = list(iter_source_files(root))
+        directories = {parent for file in files for parent in file.relative_to(root).parents
+                       if parent != Path(".")}
 
         extensions = Counter(
             path.suffix.lower()

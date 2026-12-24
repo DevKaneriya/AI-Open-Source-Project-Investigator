@@ -128,6 +128,8 @@ def stepper_html(repo: dict[str, Any] | None) -> str:
 
 def remaining_steps(repo: dict[str, Any] | None) -> list[PipelineStep]:
     """Indexing steps still to run (cloning is handled when the repo is added)."""
+    if repo_stage(repo) == "failed" and repo.get("url"):
+        return list(PIPELINE_STEPS)
     done = max(completed_steps(repo), 1)
     return list(PIPELINE_STEPS[done:])
 
@@ -185,7 +187,7 @@ def run_pipeline(
             st.write(f"**{i + 1}/{len(steps)} · {step.label}** — {step.description}")
             try:
                 if step.stage == "cloned":
-                    repo = api_client.add_repository(clone_url or "")
+                    repo = api_client.add_repository(clone_url or repo["url"])
                     name = repo.get("name") or name
                     summary = "cloned"
                 elif step.stage == "indexed":

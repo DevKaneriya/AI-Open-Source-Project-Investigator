@@ -84,11 +84,11 @@ def _render_add_form(api_client: ApiClient, repos: list[dict[str, Any]]) -> None
         return
 
     existing = next((r for r in repos if _normalize_url(r.get("url") or "").lower() == clean.lower()), None)
-    if existing:
+    if existing and existing.get("status") != "failed":
         select_repository(existing)
         st.info(
             f"**{existing.get('name')}** is already added. "
-            + ("It's ready to investigate." if is_ready(existing) else "Use *Continue indexing* on its card below.")
+            + ("It's ready to investigate." if is_ready(existing) else "Use the indexing button on its card below.")
         )
         return
 
@@ -180,11 +180,11 @@ def _render_repo_card(api_client: ApiClient, repo: dict[str, Any], active: bool)
 
             if admin and not ready:
                 todo = remaining_steps(repo)
-                label = "Continue indexing" if len(todo) < len(PIPELINE_STEPS) - 1 else "Index now"
+                label = "Retry clone" if repo.get("status") == "failed" else ("Continue indexing" if len(todo) < 3 else "Index now")
                 run_clicked = st.button(label, key=f"repo_run_{rid}", type="primary", icon=":material/play_arrow:")
             elif admin:
                 with st.popover("Re-index", icon=":material/refresh:"):
-                    st.markdown("Re-run parsing, chunking and embedding. Useful after the repository changes upstream.")
+                    st.markdown("Re-run parsing, chunking and embedding. Uses the current local checkout, not a fresh download.")
                     st.caption("The repository can't be investigated until this finishes.")
                     if st.button("Start re-indexing", key=f"repo_reindex_{rid}", type="primary"):
                         st.session_state["reindex_repo_id"] = rid

@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from backend.app.services import evidence_signals as sig
 from backend.app.services.llm_service import LLMService
+from backend.app.services.query_analyzer_service import QueryAnalyzerService
 
 logger = logging.getLogger(__name__)
 
@@ -469,7 +470,8 @@ Return ONLY valid JSON matching the specified schema."""
 
     def _assess_symbol_lookup(self, question: str, evidence: list[dict]) -> _Assessment:
         a = _Assessment()
-        targets = self._question_identifiers(question)
+        target = QueryAnalyzerService.location_target(question)
+        targets = [target] if target else self._question_identifiers(question)
         direct = _filter_direct(evidence)
         found = []
         for item in direct:
@@ -651,13 +653,20 @@ Return ONLY valid JSON matching the specified schema."""
                 if call_re.search(re.sub(rf"def\s+{re.escape(target)}\s*\(", "", sig.evidence_text(i)))
                 and (i not in definitions or call_re.search(sig.evidence_text(i).replace(body, "")))
             ]
-            a.add_stage(
-                "callers", callers,
-                f"{target} is called from: {_describe_many(callers, 3)}",
-                f"No code calling {target} was retrieved.",
+            # A self-contained body can answer a direct behavior question.
+            # Trace and usage requests still need evidence from the caller.
+            body_only = re.fullmatch(
+                r"\s*what does (?:the )?(?:(?:function|method) )?[`'\"]?"
+                + re.escape(target) + r"(?:\(\))?[`'\"]? do\s*[?.!]?\s*", question, re.I,
             )
-            if not callers:
-                a.want("caller_queries", target)
+            if callers or not body_only:
+                a.add_stage(
+                    "callers", callers,
+                    f"{target} is called from: {_describe_many(callers, 3)}",
+                    f"No code calling {target} was retrieved.",
+                )
+                if not callers:
+                    a.want("caller_queries", target)
 
             ops = sig.orm_operations(body, self._line_of(definitions[0], body))
             if ops:
@@ -756,6 +765,21 @@ Return ONLY valid JSON matching the specified schema."""
         a = _Assessment()
         terms = sig.domain_terms(question)
         idents = self._question_identifiers(question)
+        paths = QueryAnalyzerService.requested_files(question)
+        idents = [name for name in idents if name not in paths]
+        if paths:
+            for path in paths:
+                matches = [
+                    item for item in evidence
+                    if ("/" + sig.normalize_path(item.get("file"))).endswith("/" + path.removeprefix("./"))
+                    and sig.evidence_text(item).strip()
+                ]
+                a.add_stage("requested_file", matches, f"Source excerpts for {path}: {_describe_many(matches)}",
+                            f"No source excerpt for {path} was retrieved.")
+                if not matches:
+                    a.want("text_queries", path)
+            if not idents:
+                return a
         relevant = [
             item for item in _filter_direct(evidence)
             if (sig.is_relevant(item, terms) and sig.evidence_text(item).strip()) or item.get("exact_match")
@@ -896,6 +920,17 @@ Return ONLY valid JSON matching the specified schema."""
 
         def basename(item):
             return sig.normalize_path(item.get("file")).lower().rsplit("/", 1)[-1]
+
+        packages = [i for i in direct if basename(i) in ("__init__.py", "__main__.py")
+                    and sig.evidence_text(i).strip()]
+        manifests = [i for i in evidence if sig.normalize_path(i.get("file")) in inv.get("manifests", [])]
+        if (inv.get("complete") and not has_frontend and packages and manifests
+                and not any(inv_sites.get(k) for k in ("backend_entry", "endpoints", "db_operations", "db_config", "data_models"))
+                and not re.search(r"\b(?:backend|server|api|database|routing)\b", question, re.I)):
+            a.add_stage("package_structure", packages, f"Python package modules: {_describe_many(packages)}", "")
+            a.add_stage("package_configuration", manifests, f"Package configuration: {_describe_many(manifests)}", "")
+            a.notes.append("Describe package modules and packaging configuration. Do not assume a web server or database.")
+            return a
 
         backend_entry = [
             i for i in direct
