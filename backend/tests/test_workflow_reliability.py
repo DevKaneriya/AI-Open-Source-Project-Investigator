@@ -98,6 +98,14 @@ def test_library_overview_does_not_require_server(tmp_path):
     assert result.sufficiency == "sufficient"
 
 
+def test_backend_models_are_not_the_backend_itself():
+    scan = {"complete": True, "has_backend": True, "has_persistence": False}
+    check = CitationValidationService._inventory_backs_absence
+    assert check("No persistent/backend data models are present.", scan)
+    assert not check("No backend or database exists.", scan)
+    assert not check("No backend data models exist.", dict(scan, has_persistence=True))
+
+
 def test_standalone_php_request_script(tmp_path):
     (tmp_path / "submit.php").write_text("<?php\n$email = $_POST['email'];\necho json_encode(['ok' => true]);")
     (tmp_path / "helper.php").write_text("<?php\n// $_GET['id']\necho json_encode([]);")

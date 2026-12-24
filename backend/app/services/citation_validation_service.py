@@ -594,7 +594,9 @@ class CitationValidationService:
 
     # Absence topics a complete repository inventory scan can establish.
     _INVENTORY_TOPICS = (
-        (re.compile(r"\b(?:backend|server[- ]side|server code|web server)\b", re.IGNORECASE),
+        # A backend can exist without backend data models.
+        (re.compile(r"\b(?:backend|server[- ]side|server code|web server)\b"
+                    r"(?!\s+(?:data\s+models?|models?|orm|database|persistence)\b)", re.IGNORECASE),
          lambda inv: not inv.get("has_backend")),
         (re.compile(r"\b(?:api|apis|endpoints?|routes?|rest)\b", re.IGNORECASE),
          lambda inv: not [s for s in inv.get("sites", {}).get("endpoints", []) if s.get("kind") not in ("dev-server", "include")]),
