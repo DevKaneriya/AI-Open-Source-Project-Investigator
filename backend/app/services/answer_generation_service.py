@@ -413,7 +413,10 @@ HANDLING GAPS:
             "Describe the real shape of this repository (frontend-only, backend-only or full-stack, per the scan facts): "
             "entry point, main components/modules and how they compose, state management, build tooling and "
             "configuration, and data flow. Describe tiers that do not exist as absent, briefly, without dwelling on them. "
-            "For a general overview, omit unrelated details instead of treating them as gaps. Describe standalone "
+            "For a general overview, give 4-6 short bullets, each with a source ID before the period. Focus on "
+            "entry points, routing, configuration and external calls. Do not speculate about destinations, "
+            "enumerate every route or claim all data follows one path. Separate scan findings from source claims. "
+            "Omit unrelated details instead of treating them as gaps. Describe standalone "
             "request scripts separately from frontend routing. Do not infer a caller from a script name."
         ),
         "flow": (
