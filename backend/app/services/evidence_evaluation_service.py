@@ -1923,7 +1923,10 @@ Return ONLY valid JSON matching the specified schema."""
         missing = a.missing_stages
         present = [s for s in a.stages if s.present]
         supported = [s.details for s in present]
-        missing_claims = [f"Missing {s.stage}: {s.details}" for s in a.stages if not s.present] + a.unverified
+        missing_claims = [
+            f"Missing {s.stage}: {s.details}" for s in a.stages
+            if not s.present and not s.verified_absent
+        ] + a.unverified
         # Profile-specific facts first: the answer prompt keeps only the first few.
         notes = list(dict.fromkeys(a.notes + notes))
 

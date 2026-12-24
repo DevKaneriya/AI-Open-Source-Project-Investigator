@@ -10,6 +10,7 @@ from backend.app.services.citation_validation_service import CitationValidationS
 from backend.app.services.code_retrieval_service import CodeRetrievalService
 from backend.app.services.evidence_evaluation_service import EvidenceEvaluationService
 from backend.app.services.github_service import GitHubService
+from backend.app.services.investigation_graph import InvestigationGraphService
 from backend.app.services.repository_inventory_service import RepositoryInventoryService
 from backend.app.services.repository_service import RepositoryService
 from frontend.utils.formatting import generate_github_permalink
@@ -95,6 +96,33 @@ def test_library_overview_does_not_require_server(tmp_path):
         search_coverage={"inventory": inventory.to_coverage()},
     )
     assert result.sufficiency == "sufficient"
+
+
+def test_standalone_php_request_script(tmp_path):
+    (tmp_path / "submit.php").write_text("<?php\n$email = $_POST['email'];\necho json_encode(['ok' => true]);")
+    (tmp_path / "helper.php").write_text("<?php\n// $_GET['id']\necho json_encode([]);")
+    inv = RepositoryInventoryService().scan(str(tmp_path))
+    assert len(inv.get("backend_entry")) == 1
+    assert [s.kind for s in inv.app_endpoints] == ["php-script"]
+
+
+def test_model_question_retrieves_citable_client_types(tmp_path):
+    (tmp_path / "job.ts").write_text("export interface Job {\n  title: string;\n}")
+    graph = InvestigationGraphService.__new__(InvestigationGraphService)
+    graph.evidence_evaluation_service = EvidenceEvaluationService(Mock())
+    windows, _ = graph._inventory_retrieval(str(tmp_path), "Which data models exist?", "symbol_lookup", {})
+    assert any("interface Job" in w["content"] for w in windows)
+
+
+def test_citation_only_repair_resolves_missing_citation():
+    llm = Mock()
+    service = CitationValidationService(llm)
+    original = InvestigationAnswer(question=QUESTION, confidence="high", answer="`add_one` returns `number + 1`.")
+    validation = service.validate_answer_citations(original, [BODY])
+    assert validation.unsupported_claims
+    llm.generate_structured.return_value = {"answer": "`add_one` returns `number + 1` [E1].", "confidence": "high"}
+    result = service.repair_answer(original, [BODY], validation)
+    assert result.confidence == "high" and not result.limitations
 
 
 def test_short_cited_repair_beats_long_uncited_prose():

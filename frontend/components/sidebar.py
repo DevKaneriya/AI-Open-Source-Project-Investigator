@@ -5,6 +5,7 @@ Sidebar: brand, page navigation, active repository selection, and recent queries
 from __future__ import annotations
 
 import html
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -20,10 +21,11 @@ REPO_SELECT_KEY = "sidebar_repo_select"
 
 
 def _brand() -> None:
+    mark = (Path(__file__).resolve().parents[1] / "assets" / "investigator.svg").read_text(encoding="utf-8")
     st.html(
-        """
+        f"""
         <div class="oi-brand">
-            <div class="oi-brand__mark">OI</div>
+            <div class="oi-brand__mark" aria-hidden="true">{mark}</div>
             <div>
                 <div class="oi-brand__title">OpenSource Investigator</div>
                 <div class="oi-brand__sub">Evidence-grounded answers</div>

@@ -395,13 +395,14 @@ HANDLING GAPS:
         "inventory_endpoints": (
             "List every endpoint as METHOD /path -> handler with its file and [E#], grouped by area. If no application "
             "API exists, say so directly in the first sentence, then describe any development-tooling endpoints "
-            "separately and whether the frontend calls any API."
+            "separately and whether the frontend calls any API. For PHP request scripts cite the file and inputs; "
+            "do not infer a deployed URL or allowed methods from a filename or form field."
         ),
         "inventory_data_models": (
             "List each persistent model with its fields/relations as shown in evidence and its kind (ORM model, entity, "
             "schema). Keep validation/transfer schemas and client-side state separate from database models. If no "
-            "persistent model exists, say so directly, then describe where the application keeps its data instead "
-            "(e.g. a client-side state store) with citations."
+            "persistent model exists, report that scan finding directly. Cite the actual TypeScript interfaces, "
+            "Zod schemas or state stores when available. Do not infer that all data stays on the client."
         ),
         "inventory_authentication": (
             "Say where authentication is implemented (frontend and backend), the mechanism (session, JWT, OAuth, "
@@ -411,7 +412,9 @@ HANDLING GAPS:
         "architecture": (
             "Describe the real shape of this repository (frontend-only, backend-only or full-stack, per the scan facts): "
             "entry point, main components/modules and how they compose, state management, build tooling and "
-            "configuration, and data flow. Describe tiers that do not exist as absent, briefly, without dwelling on them."
+            "configuration, and data flow. Describe tiers that do not exist as absent, briefly, without dwelling on them. "
+            "For a general overview, omit unrelated details instead of treating them as gaps. Describe standalone "
+            "request scripts separately from frontend routing. Do not infer a caller from a script name."
         ),
         "flow": (
             "Follow the request through the stages that exist. When a fact says a stage is verified absent (for example "

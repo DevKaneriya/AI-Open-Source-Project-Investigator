@@ -549,6 +549,7 @@ class InvestigationGraphService:
             windows = (
                 model_windows
                 + inventory.definition_windows(inv, "data_models", 1 if model_windows else 4, keep=lambda s: not persistent(s), cap=25)
+                + inventory.definition_windows(inv, "type_definitions", 2 if model_windows else 8, cap=25)
                 + inventory.site_windows(inv, "db_config", 1, before=2, after=8)
                 + stores(1 if model_windows else 2)
             )
